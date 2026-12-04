@@ -71,7 +71,7 @@ describe("projects API", () => {
       method: "POST",
       url: `/api/v1/projects/${projectId}/members`,
       headers: { authorization: `Bearer ${token}` },
-      payload: { user_id: secondUserId, role: "member" },
+      payload: { user_id: secondUserId, role: "admin" },
     });
     expect(addMember.statusCode).toBe(201);
 
@@ -89,13 +89,32 @@ describe("projects API", () => {
 
     const acquired = lockRequests.find((response) => response.statusCode === 201);
     const acquiredToken = lockRequests[0].statusCode === 201 ? token : secondToken;
+    const recoveryToken = acquiredToken === token ? secondToken : token;
     const lockId = acquired?.json().id as string;
-    const release = await app.inject({
-      method: "DELETE",
-      url: `/api/v1/projects/${projectId}/locks/${lockId}`,
+    const heartbeat = await app.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/locks/${lockId}/heartbeat`,
       headers: { authorization: `Bearer ${acquiredToken}` },
     });
-    expect(release.statusCode).toBe(204);
+    expect(heartbeat.statusCode).toBe(200);
+
+    const events = await app.inject({
+      method: "GET",
+      url: `/api/v1/projects/${projectId}/locks/${lockId}/events`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(events.statusCode).toBe(200);
+    expect(events.json().map((event: { type: string }) => event.type)).toEqual([
+      "acquired",
+      "heartbeat",
+    ]);
+
+    const recover = await app.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/locks/${lockId}/recover`,
+      headers: { authorization: `Bearer ${recoveryToken}` },
+    });
+    expect(recover.statusCode).toBe(204);
 
     const logout = await app.inject({
       method: "POST",
