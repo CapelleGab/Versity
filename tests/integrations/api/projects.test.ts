@@ -32,6 +32,12 @@ describe("projects API", () => {
     expect(login.statusCode).toBe(201);
 
     const token = login.json().token as string;
+    const me = await app.inject({
+      method: "GET",
+      url: "/api/v1/auth/me",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(me.statusCode).toBe(200);
     const create = await app.inject({
       method: "POST",
       url: "/api/v1/projects",
@@ -90,5 +96,18 @@ describe("projects API", () => {
       headers: { authorization: `Bearer ${acquiredToken}` },
     });
     expect(release.statusCode).toBe(204);
+
+    const logout = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/logout",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(logout.statusCode).toBe(204);
+    const revoked = await app.inject({
+      method: "GET",
+      url: "/api/v1/auth/me",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(revoked.statusCode).toBe(401);
   });
 });
