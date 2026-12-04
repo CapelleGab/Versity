@@ -50,5 +50,35 @@ describe("projects API", () => {
     });
     expect(list.statusCode).toBe(200);
     expect(list.json()).toHaveLength(1);
+
+    const secondLogin = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      payload: { display_name: `Second User ${Date.now()}` },
+    });
+    const secondToken = secondLogin.json().token as string;
+    const projectId = create.json().id as string;
+
+    const lockRequests = await Promise.all(
+      [token, secondToken].map((candidateToken) =>
+        app.inject({
+          method: "POST",
+          url: `/api/v1/projects/${projectId}/locks`,
+          headers: { authorization: `Bearer ${candidateToken}` },
+          payload: { path: "Content/Maps/Main.umap" },
+        }),
+      ),
+    );
+    expect(lockRequests.map((response) => response.statusCode).sort()).toEqual([201, 409]);
+
+    const acquired = lockRequests.find((response) => response.statusCode === 201);
+    const acquiredToken = lockRequests[0].statusCode === 201 ? token : secondToken;
+    const lockId = acquired?.json().id as string;
+    const release = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/projects/${projectId}/locks/${lockId}`,
+      headers: { authorization: `Bearer ${acquiredToken}` },
+    });
+    expect(release.statusCode).toBe(204);
   });
 });
