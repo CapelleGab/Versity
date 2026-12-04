@@ -7,13 +7,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/versity/versity/cli"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: versity health|login|logout|config|project|lock|locks|unlock")
+		fmt.Fprintln(os.Stderr, "usage: versity health|login|logout|config|doctor|project|lock|locks|unlock|git")
 		os.Exit(2)
 	}
 
@@ -40,6 +41,11 @@ func main() {
 		}
 	case "doctor":
 		if err := runDoctor(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "git":
+		if err := runGit(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -150,6 +156,43 @@ func runDoctor() error {
 		return fmt.Errorf("doctor found one or more issues")
 	}
 	return nil
+}
+
+func runGit(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: versity git install-hooks|check")
+	}
+	switch args[0] {
+	case "install-hooks":
+		flags := flag.NewFlagSet("git install-hooks", flag.ContinueOnError)
+		project := flags.String("project", "", "project ID")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		root, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		return cli.InstallHooks(root, *project, "versity")
+	case "check":
+		flags := flag.NewFlagSet("git check", flag.ContinueOnError)
+		project := flags.String("project", "", "project ID")
+		files := flags.String("files", "", "space-separated files")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		client, err := configuredClient("", "", true)
+		if err != nil {
+			return err
+		}
+		fileList := append([]string{}, flags.Args()...)
+		if *files != "" {
+			fileList = append(fileList, strings.Fields(*files)...)
+		}
+		return client.CheckFiles(context.Background(), *project, fileList)
+	default:
+		return fmt.Errorf("unknown git command %q", args[0])
+	}
 }
 
 func runProject(args []string) error {
@@ -290,6 +333,7 @@ func configuredClient(serverOverride, tokenOverride string, requireToken bool) (
 	}
 	client := cli.NewClient(server)
 	client.Token = token
+	client.UserID = config.User.ID
 	return client, nil
 }
 

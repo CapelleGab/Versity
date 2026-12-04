@@ -30,6 +30,7 @@ type Lock struct {
 type Client struct {
 	BaseURL    string
 	Token      string
+	UserID     string
 	HTTPClient *http.Client
 }
 
@@ -51,6 +52,7 @@ func (client *Client) Login(ctx context.Context, displayName string) (User, stri
 		return User{}, "", err
 	}
 	client.Token = response.Token
+	client.UserID = response.User.ID
 	return response.User, response.Token, nil
 }
 
