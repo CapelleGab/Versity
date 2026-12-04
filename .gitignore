@@ -2,6 +2,10 @@
 /bin/
 *.test
 
+# Node.js
+node_modules/
+dist/
+
 # Unreal Engine generated directories
 **/Binaries/
 **/DerivedDataCache/
