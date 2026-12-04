@@ -4,10 +4,14 @@ import { createSession, findUserByToken, revokeSession } from "./repositories/au
 import { listProjectMembers, isProjectManager } from "./repositories/members.js";
 import {
   acquireLock,
+  heartbeatLock,
   listActiveLocks,
+  listLockEvents,
   LockConflictError,
+  LockInactiveError,
   LockNotFoundError,
   LockOwnerError,
+  recoverLock,
   releaseLock,
 } from "./repositories/locks.js";
 import {
@@ -153,6 +157,79 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database) {
         }
         throw error;
       }
+    },
+  );
+
+  app.post<{ Params: { projectId: string; lockId: string } }>(
+    "/api/v1/projects/:projectId/locks/:lockId/heartbeat",
+    async (request, reply) => {
+      const user = await authenticated(db, request.headers.authorization);
+      if (!user) {
+        return reply.code(401).send({ error: "invalid bearer token" });
+      }
+      if (!(await getProjectMembership(db, request.params.projectId, user.id))) {
+        return reply.code(403).send({ error: "project membership required" });
+      }
+      try {
+        const lock = await heartbeatLock(db, request.params.lockId, user.id);
+        if (lock.projectId !== request.params.projectId) {
+          return reply.code(404).send({ error: "lock not found" });
+        }
+        return reply.send(lock);
+      } catch (error) {
+        if (error instanceof LockNotFoundError) {
+          return reply.code(404).send({ error: error.message });
+        }
+        if (error instanceof LockOwnerError) {
+          return reply.code(403).send({ error: error.message });
+        }
+        if (error instanceof LockInactiveError) {
+          return reply.code(409).send({ error: error.message });
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.post<{ Params: { projectId: string; lockId: string } }>(
+    "/api/v1/projects/:projectId/locks/:lockId/recover",
+    async (request, reply) => {
+      const user = await authenticated(db, request.headers.authorization);
+      if (!user) {
+        return reply.code(401).send({ error: "invalid bearer token" });
+      }
+      if (!(await isProjectManager(db, request.params.projectId, user.id))) {
+        return reply.code(403).send({ error: "project manager permission required" });
+      }
+      try {
+        const lock = await recoverLock(db, request.params.lockId, user.id);
+        if (lock.projectId !== request.params.projectId) {
+          return reply.code(404).send({ error: "lock not found" });
+        }
+        return reply.code(204).send();
+      } catch (error) {
+        if (error instanceof LockNotFoundError) {
+          return reply.code(404).send({ error: error.message });
+        }
+        if (error instanceof LockInactiveError) {
+          return reply.code(409).send({ error: error.message });
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.get<{ Params: { projectId: string; lockId: string } }>(
+    "/api/v1/projects/:projectId/locks/:lockId/events",
+    async (request, reply) => {
+      const user = await authenticated(db, request.headers.authorization);
+      if (!user) {
+        return reply.code(401).send({ error: "invalid bearer token" });
+      }
+      if (!(await getProjectMembership(db, request.params.projectId, user.id))) {
+        return reply.code(403).send({ error: "project membership required" });
+      }
+      return listLockEvents(db, request.params.lockId);
     },
   );
 
