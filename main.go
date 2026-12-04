@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -12,7 +13,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: versity health [--server URL]")
+		fmt.Fprintln(os.Stderr, "usage: versity health|login|logout|config|project|lock|locks|unlock")
 		os.Exit(2)
 	}
 
@@ -24,6 +25,16 @@ func main() {
 		}
 	case "login":
 		if err := runLogin(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "logout":
+		if err := runLogout(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "config":
+		if err := runConfig(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -55,16 +66,48 @@ func main() {
 
 func runLogin(args []string) error {
 	flags := flag.NewFlagSet("login", flag.ContinueOnError)
-	server := flags.String("server", "http://localhost:8080", "Versity API URL")
+	server := flags.String("server", "", "Versity API URL")
 	name := flags.String("name", "", "display name")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	user, token, err := cli.NewClient(*server).Login(context.Background(), *name)
+	store, config, err := loadConfig()
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Logged in as %s (%s)\nToken: %s\n", user.DisplayName, user.ID, token)
+	resolvedServer := resolveServer(*server, config.Server)
+	user, token, err := cli.NewClient(resolvedServer).Login(context.Background(), *name)
+	if err != nil {
+		return err
+	}
+	if err := store.Save(cli.Config{Server: resolvedServer, Token: token, User: user}); err != nil {
+		return fmt.Errorf("save CLI configuration: %w", err)
+	}
+	fmt.Printf("Logged in as %s (%s)\nConfiguration saved to %s\n", user.DisplayName, user.ID, store.Path)
+	return nil
+}
+
+func runLogout() error {
+	store, err := cli.DefaultConfigStore()
+	if err != nil {
+		return err
+	}
+	if err := store.Clear(); err != nil {
+		return fmt.Errorf("clear CLI configuration: %w", err)
+	}
+	fmt.Println("Logged out")
+	return nil
+}
+
+func runConfig(args []string) error {
+	if len(args) != 1 || args[0] != "path" {
+		return fmt.Errorf("usage: versity config path")
+	}
+	store, err := cli.DefaultConfigStore()
+	if err != nil {
+		return err
+	}
+	fmt.Println(store.Path)
 	return nil
 }
 
@@ -75,15 +118,17 @@ func runProject(args []string) error {
 	switch args[0] {
 	case "create":
 		flags := flag.NewFlagSet("project create", flag.ContinueOnError)
-		server := flags.String("server", "http://localhost:8080", "Versity API URL")
+		server := flags.String("server", "", "Versity API URL")
 		token := flags.String("token", "", "Bearer token")
 		name := flags.String("name", "", "project name")
 		repository := flags.String("repository", "", "Git repository URL")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		client := cli.NewClient(*server)
-		client.Token = *token
+		client, err := configuredClient(*server, *token, true)
+		if err != nil {
+			return err
+		}
 		project, err := client.CreateProject(context.Background(), *name, *repository)
 		if err != nil {
 			return err
@@ -91,13 +136,15 @@ func runProject(args []string) error {
 		return printJSON(project)
 	case "list":
 		flags := flag.NewFlagSet("project list", flag.ContinueOnError)
-		server := flags.String("server", "http://localhost:8080", "Versity API URL")
+		server := flags.String("server", "", "Versity API URL")
 		token := flags.String("token", "", "Bearer token")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		client := cli.NewClient(*server)
-		client.Token = *token
+		client, err := configuredClient(*server, *token, true)
+		if err != nil {
+			return err
+		}
 		projects, err := client.ListProjects(context.Background())
 		if err != nil {
 			return err
@@ -110,15 +157,17 @@ func runProject(args []string) error {
 
 func runLock(args []string) error {
 	flags := flag.NewFlagSet("lock", flag.ContinueOnError)
-	server := flags.String("server", "http://localhost:8080", "Versity API URL")
+	server := flags.String("server", "", "Versity API URL")
 	token := flags.String("token", "", "Bearer token")
 	project := flags.String("project", "", "project ID")
 	path := flags.String("path", "", "asset path")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	client := cli.NewClient(*server)
-	client.Token = *token
+	client, err := configuredClient(*server, *token, true)
+	if err != nil {
+		return err
+	}
 	lock, err := client.AcquireLock(context.Background(), *project, *path)
 	if err != nil {
 		return err
@@ -128,14 +177,16 @@ func runLock(args []string) error {
 
 func runLocks(args []string) error {
 	flags := flag.NewFlagSet("locks", flag.ContinueOnError)
-	server := flags.String("server", "http://localhost:8080", "Versity API URL")
+	server := flags.String("server", "", "Versity API URL")
 	token := flags.String("token", "", "Bearer token")
 	project := flags.String("project", "", "project ID")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	client := cli.NewClient(*server)
-	client.Token = *token
+	client, err := configuredClient(*server, *token, true)
+	if err != nil {
+		return err
+	}
 	locks, err := client.ListLocks(context.Background(), *project)
 	if err != nil {
 		return err
@@ -145,15 +196,17 @@ func runLocks(args []string) error {
 
 func runUnlock(args []string) error {
 	flags := flag.NewFlagSet("unlock", flag.ContinueOnError)
-	server := flags.String("server", "http://localhost:8080", "Versity API URL")
+	server := flags.String("server", "", "Versity API URL")
 	token := flags.String("token", "", "Bearer token")
 	project := flags.String("project", "", "project ID")
 	lock := flags.String("lock", "", "lock ID")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	client := cli.NewClient(*server)
-	client.Token = *token
+	client, err := configuredClient(*server, *token, true)
+	if err != nil {
+		return err
+	}
 	if err := client.ReleaseLock(context.Background(), *project, *lock); err != nil {
 		return err
 	}
@@ -169,13 +222,57 @@ func printJSON(value any) error {
 
 func runHealth(args []string) error {
 	flags := flag.NewFlagSet("health", flag.ContinueOnError)
-	server := flags.String("server", "http://localhost:8080", "Versity API URL")
+	server := flags.String("server", "", "Versity API URL")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if err := cli.NewClient(*server).Health(context.Background()); err != nil {
+	client, err := configuredClient(*server, "", false)
+	if err != nil {
+		return err
+	}
+	if err := client.Health(context.Background()); err != nil {
 		return err
 	}
 	fmt.Println("Versity API is healthy")
 	return nil
+}
+
+func configuredClient(serverOverride, tokenOverride string, requireToken bool) (*cli.Client, error) {
+	_, config, err := loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	server := resolveServer(serverOverride, config.Server)
+	token := firstNonEmpty(tokenOverride, os.Getenv("VERSITY_TOKEN"), config.Token)
+	if requireToken && token == "" {
+		return nil, cli.ErrConfigNotFound
+	}
+	client := cli.NewClient(server)
+	client.Token = token
+	return client, nil
+}
+
+func loadConfig() (*cli.ConfigStore, cli.Config, error) {
+	store, err := cli.DefaultConfigStore()
+	if err != nil {
+		return nil, cli.Config{}, err
+	}
+	config, err := store.Load()
+	if errors.Is(err, cli.ErrConfigNotFound) {
+		return store, cli.Config{}, nil
+	}
+	return store, config, err
+}
+
+func resolveServer(override, configured string) string {
+	return firstNonEmpty(override, os.Getenv("VERSITY_SERVER"), configured, "http://localhost:8080")
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
