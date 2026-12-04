@@ -7,8 +7,9 @@ const [host, portText] = address.includes(":")
   : ["0.0.0.0", address];
 const port = Number(portText || 8080);
 
-const app = buildApp();
-const { pool } = createDatabase();
+const database = createDatabase();
+const app = buildApp({ db: database.db });
+const { pool } = database;
 
 try {
   await pool.query("select 1");
