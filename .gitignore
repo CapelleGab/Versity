@@ -1,0 +1,13 @@
+# Go
+/bin/
+*.test
+
+# Unreal Engine generated directories
+**/Binaries/
+**/DerivedDataCache/
+**/Intermediate/
+**/Saved/
+
+# Local configuration
+.env
+.DS_Store
