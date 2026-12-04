@@ -1,9 +1,15 @@
+import { sql } from "drizzle-orm";
 import {
+  index,
   pgTable,
+  pgEnum,
   text,
   timestamp,
+  uniqueIndex,
   varchar,
 } from "drizzle-orm/pg-core";
+
+export const lockStatus = pgEnum("lock_status", ["active", "released", "recovered", "expired"]);
 
 export const users = pgTable("users", {
   id: varchar("id", { length: 64 }).primaryKey(),
@@ -26,3 +32,27 @@ export const projects = pgTable("projects", {
   repositoryUrl: text("repository_url").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const locks = pgTable(
+  "locks",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    projectId: varchar("project_id", { length: 64 })
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    ownerUserId: varchar("owner_user_id", { length: 64 })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: lockStatus("status").notNull().default("active"),
+    acquiredAt: timestamp("acquired_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    releasedAt: timestamp("released_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("locks_project_idx").on(table.projectId),
+    uniqueIndex("locks_active_path_idx")
+      .on(table.projectId, table.path)
+      .where(sql`${table.status} = 'active'`),
+  ],
+);

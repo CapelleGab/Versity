@@ -15,6 +15,13 @@
       "when": 1796390265599,
       "tag": "0001_pretty_plazm",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796392017563,
+      "tag": "0002_mean_wonder_man",
+      "breakpoints": true
     }
   ]
 }
