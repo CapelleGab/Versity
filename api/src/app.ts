@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import type { createDatabase } from "./db/client.js";
-import { createSession, findUserByToken } from "./repositories/auth.js";
+import { createSession, findUserByToken, revokeSession } from "./repositories/auth.js";
 import { listProjectMembers, isProjectManager } from "./repositories/members.js";
 import {
   acquireLock,
@@ -39,6 +39,22 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database) {
 
     const result = await createSession(db, request.body.display_name);
     return reply.code(201).send(result);
+  });
+
+  app.get("/api/v1/auth/me", async (request, reply) => {
+    const user = await authenticated(db, request.headers.authorization);
+    if (!user) {
+      return reply.code(401).send({ error: "invalid bearer token" });
+    }
+    return user;
+  });
+
+  app.post("/api/v1/auth/logout", async (request, reply) => {
+    const token = bearerToken(request.headers.authorization);
+    if (token) {
+      await revokeSession(db, token);
+    }
+    return reply.code(204).send();
   });
 
   app.get("/api/v1/projects", async (request, reply) => {
@@ -186,9 +202,13 @@ function isUniqueViolation(error: unknown) {
 }
 
 async function authenticated(db: Database, authorization: string | undefined) {
-  if (!authorization?.startsWith("Bearer ")) {
-    return false;
-  }
-  const token = authorization.slice("Bearer ".length).trim();
+  const token = bearerToken(authorization);
   return token === "" ? undefined : findUserByToken(db, token);
+}
+
+function bearerToken(authorization: string | undefined) {
+  if (!authorization?.startsWith("Bearer ")) {
+    return "";
+  }
+  return authorization.slice("Bearer ".length).trim();
 }

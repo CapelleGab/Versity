@@ -41,6 +41,10 @@ export async function findUserByToken(db: Database, token: string) {
   return result;
 }
 
+export function revokeSession(db: Database, token: string) {
+  return db.delete(sessions).where(eq(sessions.tokenHash, hashToken(token)));
+}
+
 function hashToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
