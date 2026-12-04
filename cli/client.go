@@ -54,6 +54,10 @@ func (client *Client) Login(ctx context.Context, displayName string) (User, stri
 	return response.User, response.Token, nil
 }
 
+func (client *Client) Logout(ctx context.Context) error {
+	return client.request(ctx, http.MethodPost, "/api/v1/auth/logout", nil, nil)
+}
+
 func (client *Client) CreateProject(ctx context.Context, name, repositoryURL string) (Project, error) {
 	var project Project
 	err := client.request(ctx, http.MethodPost, "/api/v1/projects", map[string]string{

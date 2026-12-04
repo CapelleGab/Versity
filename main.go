@@ -88,9 +88,16 @@ func runLogin(args []string) error {
 }
 
 func runLogout() error {
-	store, err := cli.DefaultConfigStore()
+	store, config, err := loadConfig()
 	if err != nil {
 		return err
+	}
+	if config.Token != "" {
+		client := cli.NewClient(config.Server)
+		client.Token = config.Token
+		if err := client.Logout(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: server logout failed: %v\n", err)
+		}
 	}
 	if err := store.Clear(); err != nil {
 		return fmt.Errorf("clear CLI configuration: %w", err)
