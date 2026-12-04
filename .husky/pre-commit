@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+
+set -e
+
+go_files=$(git diff --cached --name-only --diff-filter=ACM | grep '\.go$' || true)
+if [ -n "$go_files" ]; then
+  printf '%s\n' "$go_files" | while IFS= read -r file; do
+    gofmt -w "$file"
+    git add "$file"
+  done
+fi
+
+go test ./...

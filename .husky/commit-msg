@@ -1,0 +1,10 @@
+#!/usr/bin/env sh
+
+set -e
+
+message=$(sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$1" | head -n 1)
+
+if ! printf '%s\n' "$message" | grep -Eq '^(feat|fix|test|refactor|build|chore|docs|ci|perf|style|revert)\([a-z0-9._/-]+\): [^[:space:]].*$'; then
+  echo "Invalid commit message: use type(scope): message" >&2
+  exit 1
+fi
