@@ -4,10 +4,11 @@ Collaboration layer for Git, Git LFS and Unreal Engine projects.
 
 ## Local server
 
-Requirements: Go 1.24 or Docker.
+Requirements: Node.js 24, pnpm or Docker.
 
 ```bash
-go run ./cmd/versity-server
+pnpm --dir api install
+pnpm --dir api dev
 curl http://localhost:8080/health
 ```
 
