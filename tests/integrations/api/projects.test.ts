@@ -56,8 +56,18 @@ describe("projects API", () => {
       url: "/api/v1/auth/login",
       payload: { display_name: `Second User ${Date.now()}` },
     });
-    const secondToken = secondLogin.json().token as string;
+    const secondLoginPayload = secondLogin.json();
+    const secondToken = secondLoginPayload.token as string;
+    const secondUserId = secondLoginPayload.user.id as string;
     const projectId = create.json().id as string;
+
+    const addMember = await app.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/members`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { user_id: secondUserId, role: "member" },
+    });
+    expect(addMember.statusCode).toBe(201);
 
     const lockRequests = await Promise.all(
       [token, secondToken].map((candidateToken) =>
