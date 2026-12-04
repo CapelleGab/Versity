@@ -38,6 +38,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "doctor":
+		if err := runDoctor(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "project":
 		if err := runProject(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -115,6 +120,35 @@ func runConfig(args []string) error {
 		return err
 	}
 	fmt.Println(store.Path)
+	return nil
+}
+
+func runDoctor() error {
+	store, config, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	checks := []cli.DoctorCheck{
+		cli.CheckTool("git"),
+		cli.CheckTool("git-lfs"),
+		cli.CheckConfiguration(store),
+	}
+	client := cli.NewClient(resolveServer("", config.Server))
+	client.Token = config.Token
+	checks = append(checks, cli.CheckAPI(context.Background(), client))
+
+	failed := false
+	for _, check := range checks {
+		status := "ok"
+		if !check.OK {
+			status = "fail"
+			failed = true
+		}
+		fmt.Printf("[%s] %s: %s\n", status, check.Name, check.Detail)
+	}
+	if failed {
+		return fmt.Errorf("doctor found one or more issues")
+	}
 	return nil
 }
 
