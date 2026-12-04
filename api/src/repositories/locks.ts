@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, lte, asc } from "drizzle-orm";
+import { and, asc, eq, gte, lte } from "drizzle-orm";
 import type { createDatabase } from "../db/client.js";
 import { lockEvents, locks } from "../db/schema.js";
 
@@ -182,6 +182,14 @@ export async function recoverLock(db: Database, lockId: string, actorUserId: str
 
 export function listLockEvents(db: Database, lockId: string) {
   return db.select().from(lockEvents).where(eq(lockEvents.lockId, lockId)).orderBy(asc(lockEvents.createdAt));
+}
+
+export function listProjectLockEvents(db: Database, projectId: string, since: Date) {
+  return db
+    .select()
+    .from(lockEvents)
+    .where(and(eq(lockEvents.projectId, projectId), gte(lockEvents.createdAt, since)))
+    .orderBy(asc(lockEvents.createdAt));
 }
 
 export function listActiveLocks(db: Database, projectId: string) {

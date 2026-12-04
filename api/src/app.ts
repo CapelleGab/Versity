@@ -7,6 +7,7 @@ import {
   heartbeatLock,
   listActiveLocks,
   listLockEvents,
+  listProjectLockEvents,
   LockConflictError,
   LockInactiveError,
   LockNotFoundError,
@@ -230,6 +231,61 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database) {
         return reply.code(403).send({ error: "project membership required" });
       }
       return listLockEvents(db, request.params.lockId);
+    },
+  );
+
+  app.get<{ Params: { projectId: string }; Querystring: { since?: string } }>(
+    "/api/v1/projects/:projectId/events",
+    async (request, reply) => {
+      const user = await authenticated(db, request.headers.authorization);
+      if (!user) {
+        return reply.code(401).send({ error: "invalid bearer token" });
+      }
+      if (!(await getProjectMembership(db, request.params.projectId, user.id))) {
+        return reply.code(403).send({ error: "project membership required" });
+      }
+
+      const parsedSince = request.query.since ? new Date(request.query.since) : new Date(0);
+      const since = Number.isNaN(parsedSince.getTime()) ? new Date(0) : parsedSince;
+      const sent = new Set<string>();
+
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+        "Content-Type": "text/event-stream",
+      });
+
+      let cursor = since;
+      let closed = false;
+      const poll = async () => {
+        if (closed) {
+          return;
+        }
+        try {
+          const events = await listProjectLockEvents(db, request.params.projectId, cursor);
+          for (const event of events) {
+            if (sent.has(event.id)) {
+              continue;
+            }
+            sent.add(event.id);
+            cursor = event.createdAt;
+            reply.raw.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+          }
+          reply.raw.write(": keepalive\n\n");
+        } catch {
+          closed = true;
+          clearInterval(timer);
+          reply.raw.end();
+        }
+      };
+
+      const timer = setInterval(() => void poll(), 1000);
+      request.raw.on("close", () => {
+        closed = true;
+        clearInterval(timer);
+      });
+      await poll();
     },
   );
 
