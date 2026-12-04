@@ -11,6 +11,13 @@ import {
 
 export const lockStatus = pgEnum("lock_status", ["active", "released", "recovered", "expired"]);
 export const projectRole = pgEnum("project_role", ["owner", "admin", "member"]);
+export const lockEventType = pgEnum("lock_event_type", [
+  "acquired",
+  "heartbeat",
+  "released",
+  "recovered",
+  "expired",
+]);
 
 export const users = pgTable("users", {
   id: varchar("id", { length: 64 }).primaryKey(),
@@ -71,4 +78,23 @@ export const locks = pgTable(
       .on(table.projectId, table.path)
       .where(sql`${table.status} = 'active'`),
   ],
+);
+
+export const lockEvents = pgTable(
+  "lock_events",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    lockId: varchar("lock_id", { length: 64 })
+      .notNull()
+      .references(() => locks.id, { onDelete: "cascade" }),
+    projectId: varchar("project_id", { length: 64 })
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    actorUserId: varchar("actor_user_id", { length: 64 }).references(() => users.id, {
+      onDelete: "set null",
+    }),
+    type: lockEventType("type").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("lock_events_lock_idx").on(table.lockId, table.createdAt)],
 );

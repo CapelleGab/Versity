@@ -29,6 +29,13 @@
       "when": 1796396349216,
       "tag": "0003_zippy_human_cannonball",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796397137514,
+      "tag": "0004_cold_wither",
+      "breakpoints": true
     }
   ]
 }
