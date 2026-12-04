@@ -7,3 +7,24 @@ services:
       - "8080:8080"
     environment:
       VERSITY_HTTP_ADDR: ":8080"
+      DATABASE_URL: "postgresql://versity:versity@postgres:5432/versity"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: versity
+      POSTGRES_USER: versity
+      POSTGRES_PASSWORD: versity
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U versity -d versity"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - versity-postgres:/var/lib/postgresql/data
+
+volumes:
+  versity-postgres:

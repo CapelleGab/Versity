@@ -8,7 +8,7 @@ Requirements: Node.js 24, pnpm or Docker.
 
 ```bash
 pnpm --dir api install
-pnpm --dir api dev
+DATABASE_URL=postgresql://versity:versity@localhost:5432/versity pnpm --dir api dev
 curl http://localhost:8080/health
 ```
 
@@ -18,5 +18,5 @@ curl http://localhost:8080/health
 docker compose -f deploy/compose.yaml up --build
 ```
 
-The first development increment only provides the health endpoint. Authentication,
-projects and locking will be added in subsequent increments.
+The Compose setup starts the API and PostgreSQL together. Database migrations will
+be applied as part of the next API increment.
