@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, lte, asc } from "drizzle-orm";
 import type { createDatabase } from "../db/client.js";
-import { locks } from "../db/schema.js";
+import { lockEvents, locks } from "../db/schema.js";
 
 type Database = ReturnType<typeof createDatabase>["db"];
 
@@ -28,6 +28,13 @@ export class LockOwnerError extends Error {
   }
 }
 
+export class LockInactiveError extends Error {
+  constructor() {
+    super("lock is no longer active");
+    this.name = "LockInactiveError";
+  }
+}
+
 export async function acquireLock(
   db: Database,
   projectId: string,
@@ -42,7 +49,7 @@ export async function acquireLock(
   }
 
   return db.transaction(async (tx) => {
-    await tx
+    const expiredLocks = await tx
       .update(locks)
       .set({ status: "expired", releasedAt: now })
       .where(
@@ -51,7 +58,17 @@ export async function acquireLock(
           eq(locks.status, "active"),
           lte(locks.expiresAt, now),
         ),
-      );
+      )
+      .returning({ id: locks.id, projectId: locks.projectId });
+
+    for (const expired of expiredLocks) {
+      await tx.insert(lockEvents).values({
+        id: randomUUID(),
+        lockId: expired.id,
+        projectId: expired.projectId,
+        type: "expired",
+      });
+    }
 
     const [lock] = await tx
       .insert(locks)
@@ -68,6 +85,13 @@ export async function acquireLock(
     if (!lock) {
       throw new LockConflictError();
     }
+    await tx.insert(lockEvents).values({
+      id: randomUUID(),
+      lockId: lock.id,
+      projectId: lock.projectId,
+      actorUserId: ownerUserId,
+      type: "acquired",
+    });
     return lock;
   });
 }
@@ -86,7 +110,78 @@ export async function releaseLock(db: Database, lockId: string, ownerUserId: str
     .set({ status: "released", releasedAt: new Date() })
     .where(and(eq(locks.id, lockId), eq(locks.status, "active")))
     .returning();
-  return released ?? lock;
+  if (!released) {
+    return lock;
+  }
+  await db.insert(lockEvents).values({
+    id: randomUUID(),
+    lockId: released.id,
+    projectId: released.projectId,
+    actorUserId: ownerUserId,
+    type: "released",
+  });
+  return released;
+}
+
+export async function heartbeatLock(db: Database, lockId: string, ownerUserId: string) {
+  const [lock] = await db.select().from(locks).where(eq(locks.id, lockId)).limit(1);
+  if (!lock) {
+    throw new LockNotFoundError();
+  }
+  if (lock.ownerUserId !== ownerUserId) {
+    throw new LockOwnerError();
+  }
+  if (lock.status !== "active") {
+    throw new LockInactiveError();
+  }
+
+  const [updated] = await db
+    .update(locks)
+    .set({ expiresAt: new Date(Date.now() + lockDurationMs) })
+    .where(and(eq(locks.id, lockId), eq(locks.status, "active")))
+    .returning();
+  if (!updated) {
+    throw new LockInactiveError();
+  }
+  await db.insert(lockEvents).values({
+    id: randomUUID(),
+    lockId: updated.id,
+    projectId: updated.projectId,
+    actorUserId: ownerUserId,
+    type: "heartbeat",
+  });
+  return updated;
+}
+
+export async function recoverLock(db: Database, lockId: string, actorUserId: string) {
+  const [lock] = await db.select().from(locks).where(eq(locks.id, lockId)).limit(1);
+  if (!lock) {
+    throw new LockNotFoundError();
+  }
+  if (lock.status !== "active") {
+    throw new LockInactiveError();
+  }
+
+  const [recovered] = await db
+    .update(locks)
+    .set({ status: "recovered", releasedAt: new Date() })
+    .where(and(eq(locks.id, lockId), eq(locks.status, "active")))
+    .returning();
+  if (!recovered) {
+    throw new LockInactiveError();
+  }
+  await db.insert(lockEvents).values({
+    id: randomUUID(),
+    lockId: recovered.id,
+    projectId: recovered.projectId,
+    actorUserId,
+    type: "recovered",
+  });
+  return recovered;
+}
+
+export function listLockEvents(db: Database, lockId: string) {
+  return db.select().from(lockEvents).where(eq(lockEvents.lockId, lockId)).orderBy(asc(lockEvents.createdAt));
 }
 
 export function listActiveLocks(db: Database, projectId: string) {
