@@ -10,6 +10,7 @@ import {
 } from "drizzle-orm/pg-core";
 
 export const lockStatus = pgEnum("lock_status", ["active", "released", "recovered", "expired"]);
+export const projectRole = pgEnum("project_role", ["owner", "admin", "member"]);
 
 export const users = pgTable("users", {
   id: varchar("id", { length: 64 }).primaryKey(),
@@ -32,6 +33,21 @@ export const projects = pgTable("projects", {
   repositoryUrl: text("repository_url").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const projectMembers = pgTable(
+  "project_members",
+  {
+    projectId: varchar("project_id", { length: 64 })
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    userId: varchar("user_id", { length: 64 })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: projectRole("role").notNull().default("member"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("project_members_project_user_idx").on(table.projectId, table.userId)],
+);
 
 export const locks = pgTable(
   "locks",
