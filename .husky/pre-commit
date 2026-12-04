@@ -10,4 +10,11 @@ if [ -n "$go_files" ]; then
   done
 fi
 
-go test ./...
+if find api cli cmd -name '*.go' -type f -print -quit 2>/dev/null | grep -q .; then
+  go test ./...
+fi
+
+if [ -f api/package.json ]; then
+  pnpm --dir api build
+  pnpm --dir api test
+fi

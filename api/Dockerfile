@@ -1,15 +1,20 @@
-FROM golang:1.24-alpine AS builder
+FROM node:24-alpine AS builder
 
-WORKDIR /src
-COPY go.mod ./
-COPY api ./api
-COPY cmd ./cmd
+WORKDIR /app
+COPY api/package.json api/pnpm-lock.yaml ./
+RUN corepack enable && pnpm install --frozen-lockfile
+COPY api/tsconfig.json ./
+COPY api/src ./src
 
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/versity-server ./cmd/versity-server
+RUN pnpm build
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM node:24-alpine
 
-COPY --from=builder /out/versity-server /versity-server
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=builder /app/package.json /app/pnpm-lock.yaml ./
+RUN corepack enable && pnpm install --prod --frozen-lockfile
+COPY --from=builder /app/dist ./dist
 
 EXPOSE 8080
-ENTRYPOINT ["/versity-server"]
+CMD ["node", "dist/server.js"]
