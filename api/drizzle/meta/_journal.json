@@ -8,6 +8,13 @@
       "when": 1796389310819,
       "tag": "0000_hard_stellaris",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796390265599,
+      "tag": "0001_pretty_plazm",
+      "breakpoints": true
     }
   ]
 }
