@@ -7,8 +7,8 @@ type Database = ReturnType<typeof createDatabase>["db"];
 export function listProjectMembers(db: Database, projectId: string) {
   return db
     .select({
-      userId: users.id,
-      displayName: users.displayName,
+      user_id: users.id,
+      display_name: users.displayName,
       role: projectMembers.role,
     })
     .from(projectMembers)

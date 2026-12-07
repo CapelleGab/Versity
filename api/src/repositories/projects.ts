@@ -16,12 +16,23 @@ export function createProject(db: Database, name: string, repositoryUrl: string,
 			userId: ownerUserId,
 			role: "owner",
 		});
-		return project;
+		return toProjectResponse(project);
 	});
 }
 
-export function listProjects(db: Database, userId: string) {
-	return db
+type ProjectRow = { id: string; name: string; repositoryUrl: string; createdAt: Date };
+
+export function toProjectResponse(project: ProjectRow) {
+	return {
+		id: project.id,
+		name: project.name,
+		repository_url: project.repositoryUrl,
+		created_at: project.createdAt.toISOString(),
+	};
+}
+
+export async function listProjects(db: Database, userId: string) {
+	const rows = await db
 		.select({
 			id: projects.id,
 			name: projects.name,
@@ -32,6 +43,7 @@ export function listProjects(db: Database, userId: string) {
 		.innerJoin(projectMembers, eq(projectMembers.projectId, projects.id))
 		.where(eq(projectMembers.userId, userId))
 		.orderBy(asc(projects.createdAt));
+	return rows.map(toProjectResponse);
 }
 
 export async function getProjectMembership(db: Database, projectId: string, userId: string) {
@@ -43,14 +55,12 @@ export async function getProjectMembership(db: Database, projectId: string, user
 	return membership;
 }
 
-export function addProjectMember(
+export async function addProjectMember(
 	db: Database,
 	projectId: string,
 	userId: string,
 	role: "admin" | "member",
 ) {
-	return db
-		.insert(projectMembers)
-		.values({ projectId, userId, role })
-		.returning();
+	const [member] = await db.insert(projectMembers).values({ projectId, userId, role }).returning();
+	return { project_id: member.projectId, user_id: member.userId, role: member.role };
 }
