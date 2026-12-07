@@ -1,6 +1,20 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import type { createDatabase } from "./db/client.js";
-import { createSession, findUserByToken, revokeSession } from "./repositories/auth.js";
+import rateLimit from "@fastify/rate-limit";
+import {
+  acceptInvitation,
+  bootstrapAdmin,
+  BootstrapUnavailableError,
+  bootstrapSecretMatches,
+  createInvitation,
+  createSessionForUser,
+  findUserByToken,
+  InvitationInvalidError,
+  normalizeDisplayName,
+  revokeSession,
+  revokeUserSessions,
+  userExists,
+} from "./repositories/auth.js";
 import { listProjectMembers, isProjectManager } from "./repositories/members.js";
 import {
   acquireLock,
@@ -24,26 +38,128 @@ import {
 
 type Database = ReturnType<typeof createDatabase>["db"];
 
-export function buildApp(options: { db?: Database } = {}) {
-  const app = Fastify({ logger: true });
+export type AppOptions = {
+  db?: Database;
+  bootstrapSecret?: string;
+  logger?: boolean;
+  authRateLimitMax?: number;
+};
 
+const maxInvitationHours = 24 * 30;
+
+export function buildApp(options: AppOptions = {}) {
+  const app = Fastify({ logger: options.logger ?? true });
+
+  app.register(rateLimit, { global: false });
   app.get("/health", async () => ({ status: "ok" }));
 
-  if (options.db) {
-    registerDatabaseRoutes(app, options.db);
+  const db = options.db;
+  if (db) {
+    app.register(async (instance) => registerDatabaseRoutes(instance, db, options));
   }
 
   return app;
 }
 
-function registerDatabaseRoutes(app: FastifyInstance, db: Database) {
-  app.post<{ Body: { display_name?: unknown } }>("/api/v1/auth/login", async (request, reply) => {
-    if (typeof request.body.display_name !== "string" || request.body.display_name.trim() === "") {
-      return reply.code(400).send({ error: "display_name is required" });
-    }
+function registerDatabaseRoutes(app: FastifyInstance, db: Database, options: AppOptions) {
+  const authRateLimit = {
+    rateLimit: { max: options.authRateLimitMax ?? 10, timeWindow: "1 minute" },
+  };
+  const bootstrapSecret = options.bootstrapSecret ?? "";
 
-    const result = await createSession(db, request.body.display_name);
-    return reply.code(201).send(result);
+  app.post<{ Body: { bootstrap_secret?: unknown; display_name?: unknown } | undefined }>(
+    "/api/v1/auth/bootstrap",
+    { config: authRateLimit },
+    async (request, reply) => {
+      if (bootstrapSecret === "") {
+        return reply.code(404).send({ error: "bootstrap is disabled on this server" });
+      }
+      if (!bootstrapSecretMatches(bootstrapSecret, request.body?.bootstrap_secret)) {
+        return reply.code(401).send({ error: "invalid bootstrap secret" });
+      }
+      const displayName = normalizeDisplayName(request.body?.display_name);
+      if (!displayName) {
+        return reply.code(400).send({ error: "display_name must contain 1 to 100 characters" });
+      }
+      try {
+        return reply.code(201).send(await bootstrapAdmin(db, displayName));
+      } catch (error) {
+        if (error instanceof BootstrapUnavailableError) {
+          return reply.code(409).send({ error: error.message });
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.post<{ Body: { invitation_code?: unknown; display_name?: unknown } | undefined }>(
+    "/api/v1/auth/register",
+    { config: authRateLimit },
+    async (request, reply) => {
+      const displayName = normalizeDisplayName(request.body?.display_name);
+      if (!displayName) {
+        return reply.code(400).send({ error: "display_name must contain 1 to 100 characters" });
+      }
+      if (typeof request.body?.invitation_code !== "string") {
+        return reply.code(400).send({ error: "invitation_code is required" });
+      }
+      try {
+        return reply.code(201).send(await acceptInvitation(db, request.body.invitation_code, displayName));
+      } catch (error) {
+        if (error instanceof InvitationInvalidError) {
+          return reply.code(403).send({ error: error.message });
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.post("/api/v1/auth/tokens", { config: authRateLimit }, async (request, reply) => {
+    const user = await authenticated(db, request.headers.authorization);
+    if (!user) {
+      return reply.code(401).send({ error: "invalid bearer token" });
+    }
+    return reply.code(201).send(await createSessionForUser(db, user.id));
+  });
+
+  app.post("/api/v1/auth/logout-all", async (request, reply) => {
+    const user = await authenticated(db, request.headers.authorization);
+    if (!user) {
+      return reply.code(401).send({ error: "invalid bearer token" });
+    }
+    return { revoked: await revokeUserSessions(db, user.id) };
+  });
+
+  app.post<{ Body: { expires_in_hours?: unknown } | undefined }>(
+    "/api/v1/invitations",
+    async (request, reply) => {
+      const user = await authenticated(db, request.headers.authorization);
+      if (!user) {
+        return reply.code(401).send({ error: "invalid bearer token" });
+      }
+      if (!user.is_admin) {
+        return reply.code(403).send({ error: "server admin permission required" });
+      }
+      const hours = request.body?.expires_in_hours ?? 24 * 7;
+      if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > maxInvitationHours) {
+        return reply.code(400).send({ error: `expires_in_hours must be an integer between 1 and ${maxInvitationHours}` });
+      }
+      return reply.code(201).send(await createInvitation(db, user.id, hours * 60 * 60 * 1000));
+    },
+  );
+
+  app.delete<{ Params: { userId: string } }>("/api/v1/users/:userId/sessions", async (request, reply) => {
+    const user = await authenticated(db, request.headers.authorization);
+    if (!user) {
+      return reply.code(401).send({ error: "invalid bearer token" });
+    }
+    if (!user.is_admin) {
+      return reply.code(403).send({ error: "server admin permission required" });
+    }
+    if (!(await userExists(db, request.params.userId))) {
+      return reply.code(404).send({ error: "user not found" });
+    }
+    return { revoked: await revokeUserSessions(db, request.params.userId) };
   });
 
   app.get("/api/v1/auth/me", async (request, reply) => {
