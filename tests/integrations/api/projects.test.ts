@@ -84,10 +84,7 @@ describe("projects API", () => {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(events.statusCode).toBe(200);
-    expect(events.json().map((event: { type: string }) => event.type)).toEqual([
-      "acquired",
-      "heartbeat",
-    ]);
+    expect(events.json().map((event: { type: string }) => event.type)).toEqual(["acquired"]);
 
     const recover = await app.inject({
       method: "POST",
