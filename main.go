@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: versity health|login|logout|config|doctor|project|lock|locks|unlock|git")
+		fmt.Fprintln(os.Stderr, "usage: versity health|bootstrap|login|logout|invite|token|config|doctor|project|lock|locks|unlock|git")
 		os.Exit(2)
 	}
 
@@ -29,8 +30,23 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "bootstrap":
+		if err := runBootstrap(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "invite":
+		if err := runInvite(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "token":
+		if err := runToken(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "logout":
-		if err := runLogout(); err != nil {
+		if err := runLogout(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -75,10 +91,41 @@ func main() {
 	}
 }
 
+func runBootstrap(args []string) error {
+	flags := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
+	server := flags.String("server", "", "Versity API URL")
+	name := flags.String("name", "", "display name of the first server admin")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *name == "" {
+		return errors.New("usage: versity bootstrap --server URL --name NAME (secret from VERSITY_BOOTSTRAP_SECRET or stdin)")
+	}
+	secret := os.Getenv("VERSITY_BOOTSTRAP_SECRET")
+	if secret == "" {
+		var err error
+		if secret, err = readSecretLine("bootstrap secret"); err != nil {
+			return err
+		}
+	}
+	store, config, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	resolvedServer := resolveServer(*server, config.Server)
+	user, token, err := cli.NewClient(resolvedServer).Bootstrap(context.Background(), secret, *name)
+	if err != nil {
+		return err
+	}
+	return saveLogin(store, resolvedServer, token, user)
+}
+
 func runLogin(args []string) error {
 	flags := flag.NewFlagSet("login", flag.ContinueOnError)
 	server := flags.String("server", "", "Versity API URL")
-	name := flags.String("name", "", "display name")
+	name := flags.String("name", "", "display name, required with --invitation")
+	invitation := flags.String("invitation", "", "invitation code created by a server admin")
+	tokenStdin := flags.Bool("token-stdin", false, "read an existing access token from stdin")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -87,18 +134,55 @@ func runLogin(args []string) error {
 		return err
 	}
 	resolvedServer := resolveServer(*server, config.Server)
-	user, token, err := cli.NewClient(resolvedServer).Login(context.Background(), *name)
-	if err != nil {
-		return err
+	client := cli.NewClient(resolvedServer)
+	ctx := context.Background()
+
+	switch {
+	case *invitation != "" && *tokenStdin:
+		return errors.New("use either --invitation or --token-stdin, not both")
+	case *invitation != "":
+		if *name == "" {
+			return errors.New("--name is required with --invitation")
+		}
+		user, token, err := client.Register(ctx, *invitation, *name)
+		if err != nil {
+			return err
+		}
+		return saveLogin(store, resolvedServer, token, user)
+	case *tokenStdin:
+		token, err := readSecretLine("access token")
+		if err != nil {
+			return err
+		}
+		client.Token = token
+		user, err := client.Me(ctx)
+		if err != nil {
+			return fmt.Errorf("verify access token: %w", err)
+		}
+		return saveLogin(store, resolvedServer, token, user)
+	default:
+		return errors.New("usage: versity login --invitation CODE --name NAME | versity login --token-stdin")
 	}
-	if err := store.Save(cli.Config{Server: resolvedServer, Token: token, User: user}); err != nil {
+}
+
+func saveLogin(store *cli.ConfigStore, server, token string, user cli.User) error {
+	if err := store.Save(cli.Config{Server: server, Token: token, User: user}); err != nil {
 		return fmt.Errorf("save CLI configuration: %w", err)
 	}
-	fmt.Printf("Logged in as %s (%s)\nConfiguration saved to %s\n", user.DisplayName, user.ID, store.Path)
+	role := ""
+	if user.IsAdmin {
+		role = ", server admin"
+	}
+	fmt.Printf("Logged in as %s (%s%s)\nConfiguration saved to %s\n", user.DisplayName, user.ID, role, store.Path)
 	return nil
 }
 
-func runLogout() error {
+func runLogout(args []string) error {
+	flags := flag.NewFlagSet("logout", flag.ContinueOnError)
+	all := flags.Bool("all", false, "revoke every session of the current user on all machines")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
 	store, config, err := loadConfig()
 	if err != nil {
 		return err
@@ -106,7 +190,13 @@ func runLogout() error {
 	if config.Token != "" {
 		client := cli.NewClient(config.Server)
 		client.Token = config.Token
-		if err := client.Logout(context.Background()); err != nil {
+		if *all {
+			revoked, err := client.LogoutAll(context.Background())
+			if err != nil {
+				return fmt.Errorf("revoke all sessions: %w", err)
+			}
+			fmt.Printf("Revoked %d session(s)\n", revoked)
+		} else if err := client.Logout(context.Background()); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: server logout failed: %v\n", err)
 		}
 	}
@@ -115,6 +205,58 @@ func runLogout() error {
 	}
 	fmt.Println("Logged out")
 	return nil
+}
+
+func runInvite(args []string) error {
+	flags := flag.NewFlagSet("invite", flag.ContinueOnError)
+	hours := flags.Int("hours", 24*7, "invitation lifetime in hours")
+	asJSON := flags.Bool("json", false, "print JSON")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	client, err := configuredClient("", "", true)
+	if err != nil {
+		return err
+	}
+	invitation, err := client.CreateInvitation(context.Background(), *hours)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(invitation)
+	}
+	fmt.Printf("Invitation code: %s\nExpires at: %s\nShare it privately; it can be used once with:\n  versity login --server %s --invitation CODE --name NAME\n", invitation.Code, invitation.ExpiresAt, client.BaseURL)
+	return nil
+}
+
+func runToken(args []string) error {
+	if len(args) != 1 || args[0] != "create" {
+		return errors.New("usage: versity token create")
+	}
+	client, err := configuredClient("", "", true)
+	if err != nil {
+		return err
+	}
+	token, err := client.CreateToken(context.Background())
+	if err != nil {
+		return err
+	}
+	fmt.Println(token)
+	fmt.Fprintln(os.Stderr, "Use it on another machine with: versity login --token-stdin")
+	return nil
+}
+
+func readSecretLine(label string) (string, error) {
+	fmt.Fprintf(os.Stderr, "Enter %s: ", label)
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return "", fmt.Errorf("read %s: %w", label, err)
+	}
+	value := strings.TrimSpace(line)
+	if value == "" {
+		return "", fmt.Errorf("%s is required", label)
+	}
+	return value, nil
 }
 
 func runConfig(args []string) error {

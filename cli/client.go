@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 )
@@ -11,6 +12,32 @@ import (
 type User struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"display_name"`
+	IsAdmin     bool   `json:"is_admin"`
+}
+
+type Invitation struct {
+	Code      string `json:"code"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+// APIError is returned when the Versity API answers with a non-2xx status.
+type APIError struct {
+	Method     string
+	Path       string
+	StatusCode int
+	Message    string
+}
+
+func (err *APIError) Error() string {
+	if err.Message == "" {
+		return fmt.Sprintf("%s %s failed with status %d", err.Method, err.Path, err.StatusCode)
+	}
+	return fmt.Sprintf("%s (status %d)", err.Message, err.StatusCode)
+}
+
+type authResponse struct {
+	User  User   `json:"user"`
+	Token string `json:"token"`
 }
 
 type Project struct {
@@ -41,19 +68,58 @@ func NewClient(baseURL string) *Client {
 	}
 }
 
-func (client *Client) Login(ctx context.Context, displayName string) (User, string, error) {
-	var response struct {
-		User  User   `json:"user"`
-		Token string `json:"token"`
-	}
-	if err := client.request(ctx, http.MethodPost, "/api/v1/auth/login", map[string]string{
-		"display_name": displayName,
-	}, &response); err != nil {
+func (client *Client) Bootstrap(ctx context.Context, bootstrapSecret, displayName string) (User, string, error) {
+	return client.authenticate(ctx, "/api/v1/auth/bootstrap", map[string]string{
+		"bootstrap_secret": bootstrapSecret,
+		"display_name":     displayName,
+	})
+}
+
+func (client *Client) Register(ctx context.Context, invitationCode, displayName string) (User, string, error) {
+	return client.authenticate(ctx, "/api/v1/auth/register", map[string]string{
+		"invitation_code": invitationCode,
+		"display_name":    displayName,
+	})
+}
+
+func (client *Client) authenticate(ctx context.Context, path string, body map[string]string) (User, string, error) {
+	var response authResponse
+	if err := client.request(ctx, http.MethodPost, path, body, &response); err != nil {
 		return User{}, "", err
 	}
 	client.Token = response.Token
 	client.UserID = response.User.ID
 	return response.User, response.Token, nil
+}
+
+func (client *Client) Me(ctx context.Context) (User, error) {
+	var user User
+	err := client.request(ctx, http.MethodGet, "/api/v1/auth/me", nil, &user)
+	return user, err
+}
+
+func (client *Client) CreateToken(ctx context.Context) (string, error) {
+	var response struct {
+		Token string `json:"token"`
+	}
+	err := client.request(ctx, http.MethodPost, "/api/v1/auth/tokens", nil, &response)
+	return response.Token, err
+}
+
+func (client *Client) CreateInvitation(ctx context.Context, expiresInHours int) (Invitation, error) {
+	var invitation Invitation
+	err := client.request(ctx, http.MethodPost, "/api/v1/invitations", map[string]int{
+		"expires_in_hours": expiresInHours,
+	}, &invitation)
+	return invitation, err
+}
+
+func (client *Client) LogoutAll(ctx context.Context) (int, error) {
+	var response struct {
+		Revoked int `json:"revoked"`
+	}
+	err := client.request(ctx, http.MethodPost, "/api/v1/auth/logout-all", nil, &response)
+	return response.Revoked, err
 }
 
 func (client *Client) Logout(ctx context.Context) error {
@@ -127,7 +193,7 @@ func (client *Client) request(ctx context.Context, method, path string, body any
 	defer response.Body.Close()
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("request %s %s returned status %d", method, path, response.StatusCode)
+		return newAPIError(method, path, response)
 	}
 	if output == nil {
 		return nil
@@ -136,4 +202,26 @@ func (client *Client) request(ctx context.Context, method, path string, body any
 		return err
 	}
 	return nil
+}
+
+func newAPIError(method, path string, response *http.Response) error {
+	apiError := &APIError{Method: method, Path: path, StatusCode: response.StatusCode}
+	var payload struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 64*1024))
+	if json.Unmarshal(body, &payload) == nil {
+		apiError.Message = firstNonEmptyString(payload.Error, payload.Message)
+	}
+	return apiError
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
