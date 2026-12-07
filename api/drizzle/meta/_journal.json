@@ -36,6 +36,13 @@
       "when": 1796397137514,
       "tag": "0004_cold_wither",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796671664074,
+      "tag": "0005_auth_invitations",
+      "breakpoints": true
     }
   ]
 }
