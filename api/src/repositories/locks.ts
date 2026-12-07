@@ -1,14 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, eq, gte } from "drizzle-orm";
 import type { createDatabase } from "../db/client.js";
-import { lockEvents, locks } from "../db/schema.js";
+import { lockEvents, locks, users } from "../db/schema.js";
+import type { NormalizedAssetPath } from "../asset-paths.js";
 
 type Database = ReturnType<typeof createDatabase>["db"];
+type LockRow = typeof locks.$inferSelect;
+type LockEventRow = typeof lockEvents.$inferSelect;
 
-export const lockDurationMs = 1000 * 60 * 60 * 4;
+/**
+ * Locks never expire on their own: a crashed editor must not silently free an asset.
+ * A lock without heartbeat for this long is only reported as stale so that a project
+ * owner or admin can deliberately recover it.
+ */
+export const lockStaleAfterMs = 1000 * 60 * 60 * 24;
 
 export class LockConflictError extends Error {
-  constructor() {
+  constructor(readonly lock?: ReturnType<typeof toLockResponse>) {
     super("asset is already locked");
     this.name = "LockConflictError";
   }
@@ -23,7 +31,7 @@ export class LockNotFoundError extends Error {
 
 export class LockOwnerError extends Error {
   constructor() {
-    super("only the lock owner can release this lock");
+    super("only the lock owner can perform this operation");
     this.name = "LockOwnerError";
   }
 }
@@ -35,167 +43,246 @@ export class LockInactiveError extends Error {
   }
 }
 
+export function toLockResponse(
+  lock: LockRow & { ownerDisplayName?: string | null },
+  now = new Date(),
+) {
+  return {
+    id: lock.id,
+    project_id: lock.projectId,
+    path: lock.path,
+    owner_user_id: lock.ownerUserId,
+    owner_display_name: lock.ownerDisplayName ?? null,
+    status: lock.status,
+    acquired_at: lock.acquiredAt.toISOString(),
+    last_heartbeat_at: lock.lastHeartbeatAt.toISOString(),
+    released_at: lock.releasedAt?.toISOString() ?? null,
+    stale:
+      lock.status === "active" &&
+      now.getTime() - lock.lastHeartbeatAt.getTime() >= lockStaleAfterMs,
+  };
+}
+
+export function toLockEventResponse(event: LockEventRow) {
+  return {
+    id: event.id,
+    lock_id: event.lockId,
+    project_id: event.projectId,
+    actor_user_id: event.actorUserId,
+    type: event.type,
+    created_at: event.createdAt.toISOString(),
+  };
+}
+
 export async function acquireLock(
   db: Database,
   projectId: string,
-  path: string,
+  assetPath: NormalizedAssetPath,
   ownerUserId: string,
 ) {
-  const now = new Date();
-  const normalizedPath = path.trim();
-
-  if (!normalizedPath) {
-    throw new Error("asset path is required");
-  }
-
-  return db.transaction(async (tx) => {
-    const expiredLocks = await tx
-      .update(locks)
-      .set({ status: "expired", releasedAt: now })
-      .where(
-        and(
-          eq(locks.projectId, projectId),
-          eq(locks.status, "active"),
-          lte(locks.expiresAt, now),
-        ),
-      )
-      .returning({ id: locks.id, projectId: locks.projectId });
-
-    for (const expired of expiredLocks) {
-      await tx.insert(lockEvents).values({
-        id: randomUUID(),
-        lockId: expired.id,
-        projectId: expired.projectId,
-        type: "expired",
-      });
-    }
-
-    const [lock] = await tx
+  const lock = await db.transaction(async (tx) => {
+    const [created] = await tx
       .insert(locks)
       .values({
         id: randomUUID(),
         projectId,
-        path: normalizedPath,
+        path: assetPath.path,
+        pathKey: assetPath.key,
         ownerUserId,
-        expiresAt: new Date(now.getTime() + lockDurationMs),
       })
       .onConflictDoNothing()
       .returning();
-
-    if (!lock) {
-      throw new LockConflictError();
+    if (!created) {
+      return undefined;
     }
-    await tx.insert(lockEvents).values({
-      id: randomUUID(),
-      lockId: lock.id,
-      projectId: lock.projectId,
-      actorUserId: ownerUserId,
-      type: "acquired",
-    });
-    return lock;
+    await insertEvent(tx, created, ownerUserId, "acquired");
+    return created;
+  });
+
+  if (!lock) {
+    throw new LockConflictError(
+      await findActiveLockByPath(db, projectId, assetPath.key),
+    );
+  }
+  return toLockResponse(lock);
+}
+
+export async function releaseLock(
+  db: Database,
+  projectId: string,
+  lockId: string,
+  actorUserId: string,
+) {
+  return db.transaction(async (tx) => {
+    const lock = await findProjectLock(tx, projectId, lockId);
+    if (lock.ownerUserId !== actorUserId) {
+      throw new LockOwnerError();
+    }
+    const [released] = await tx
+      .update(locks)
+      .set({ status: "released", releasedAt: new Date() })
+      .where(and(eq(locks.id, lockId), eq(locks.status, "active")))
+      .returning();
+    if (!released) {
+      throw new LockInactiveError();
+    }
+    await insertEvent(tx, released, actorUserId, "released");
+    return toLockResponse(released);
   });
 }
 
-export async function releaseLock(db: Database, lockId: string, ownerUserId: string) {
-  const [lock] = await db.select().from(locks).where(eq(locks.id, lockId)).limit(1);
-  if (!lock) {
-    throw new LockNotFoundError();
-  }
-  if (lock.ownerUserId !== ownerUserId) {
+/** Refreshes the liveness of a lock. Heartbeats are not written to the audit trail. */
+export async function heartbeatLock(
+  db: Database,
+  projectId: string,
+  lockId: string,
+  actorUserId: string,
+) {
+  const lock = await findProjectLock(db, projectId, lockId);
+  if (lock.ownerUserId !== actorUserId) {
     throw new LockOwnerError();
   }
-
-  const [released] = await db
-    .update(locks)
-    .set({ status: "released", releasedAt: new Date() })
-    .where(and(eq(locks.id, lockId), eq(locks.status, "active")))
-    .returning();
-  if (!released) {
-    return lock;
-  }
-  await db.insert(lockEvents).values({
-    id: randomUUID(),
-    lockId: released.id,
-    projectId: released.projectId,
-    actorUserId: ownerUserId,
-    type: "released",
-  });
-  return released;
-}
-
-export async function heartbeatLock(db: Database, lockId: string, ownerUserId: string) {
-  const [lock] = await db.select().from(locks).where(eq(locks.id, lockId)).limit(1);
-  if (!lock) {
-    throw new LockNotFoundError();
-  }
-  if (lock.ownerUserId !== ownerUserId) {
-    throw new LockOwnerError();
-  }
-  if (lock.status !== "active") {
-    throw new LockInactiveError();
-  }
-
   const [updated] = await db
     .update(locks)
-    .set({ expiresAt: new Date(Date.now() + lockDurationMs) })
-    .where(and(eq(locks.id, lockId), eq(locks.status, "active")))
+    .set({ lastHeartbeatAt: new Date() })
+    .where(
+      and(
+        eq(locks.id, lockId),
+        eq(locks.ownerUserId, actorUserId),
+        eq(locks.status, "active"),
+      ),
+    )
     .returning();
   if (!updated) {
     throw new LockInactiveError();
   }
-  await db.insert(lockEvents).values({
-    id: randomUUID(),
-    lockId: updated.id,
-    projectId: updated.projectId,
-    actorUserId: ownerUserId,
-    type: "heartbeat",
+  return toLockResponse(updated);
+}
+
+/** Forcefully frees a lock held by someone else. Authorization is checked by the caller. */
+export async function recoverLock(
+  db: Database,
+  projectId: string,
+  lockId: string,
+  actorUserId: string,
+) {
+  return db.transaction(async (tx) => {
+    await findProjectLock(tx, projectId, lockId);
+    const [recovered] = await tx
+      .update(locks)
+      .set({ status: "recovered", releasedAt: new Date() })
+      .where(and(eq(locks.id, lockId), eq(locks.status, "active")))
+      .returning();
+    if (!recovered) {
+      throw new LockInactiveError();
+    }
+    await insertEvent(tx, recovered, actorUserId, "recovered");
+    return toLockResponse(recovered);
   });
-  return updated;
 }
 
-export async function recoverLock(db: Database, lockId: string, actorUserId: string) {
-  const [lock] = await db.select().from(locks).where(eq(locks.id, lockId)).limit(1);
-  if (!lock) {
-    throw new LockNotFoundError();
-  }
-  if (lock.status !== "active") {
-    throw new LockInactiveError();
-  }
-
-  const [recovered] = await db
-    .update(locks)
-    .set({ status: "recovered", releasedAt: new Date() })
-    .where(and(eq(locks.id, lockId), eq(locks.status, "active")))
-    .returning();
-  if (!recovered) {
-    throw new LockInactiveError();
-  }
-  await db.insert(lockEvents).values({
-    id: randomUUID(),
-    lockId: recovered.id,
-    projectId: recovered.projectId,
-    actorUserId,
-    type: "recovered",
-  });
-  return recovered;
+export async function listLockEvents(
+  db: Database,
+  projectId: string,
+  lockId: string,
+) {
+  await findProjectLock(db, projectId, lockId);
+  const events = await db
+    .select()
+    .from(lockEvents)
+    .where(
+      and(eq(lockEvents.projectId, projectId), eq(lockEvents.lockId, lockId)),
+    )
+    .orderBy(asc(lockEvents.createdAt), asc(lockEvents.id));
+  return events.map(toLockEventResponse);
 }
 
-export function listLockEvents(db: Database, lockId: string) {
-  return db.select().from(lockEvents).where(eq(lockEvents.lockId, lockId)).orderBy(asc(lockEvents.createdAt));
-}
-
-export function listProjectLockEvents(db: Database, projectId: string, since: Date) {
+export function listProjectLockEvents(
+  db: Database,
+  projectId: string,
+  since: Date,
+) {
   return db
     .select()
     .from(lockEvents)
-    .where(and(eq(lockEvents.projectId, projectId), gte(lockEvents.createdAt, since)))
-    .orderBy(asc(lockEvents.createdAt));
+    .where(
+      and(eq(lockEvents.projectId, projectId), gte(lockEvents.createdAt, since)),
+    )
+    .orderBy(asc(lockEvents.createdAt), asc(lockEvents.id));
 }
 
-export function listActiveLocks(db: Database, projectId: string) {
+export async function listActiveLocks(db: Database, projectId: string) {
+  const now = new Date();
+  const rows = await activeLocksQuery(db).where(
+    and(eq(locks.projectId, projectId), eq(locks.status, "active")),
+  );
+  return rows.map((row) => toLockResponse(row, now));
+}
+
+async function findActiveLockByPath(
+  db: Database,
+  projectId: string,
+  pathKey: string,
+) {
+  const [row] = await activeLocksQuery(db)
+    .where(
+      and(
+        eq(locks.projectId, projectId),
+        eq(locks.pathKey, pathKey),
+        eq(locks.status, "active"),
+      ),
+    )
+    .limit(1);
+  return row ? toLockResponse(row) : undefined;
+}
+
+function activeLocksQuery(db: Database) {
   return db
+    .select({
+      id: locks.id,
+      projectId: locks.projectId,
+      path: locks.path,
+      pathKey: locks.pathKey,
+      ownerUserId: locks.ownerUserId,
+      status: locks.status,
+      acquiredAt: locks.acquiredAt,
+      lastHeartbeatAt: locks.lastHeartbeatAt,
+      releasedAt: locks.releasedAt,
+      ownerDisplayName: users.displayName,
+    })
+    .from(locks)
+    .innerJoin(users, eq(users.id, locks.ownerUserId))
+    .orderBy(asc(locks.path))
+    .$dynamic();
+}
+
+async function findProjectLock(
+  db: Pick<Database, "select">,
+  projectId: string,
+  lockId: string,
+) {
+  const [lock] = await db
     .select()
     .from(locks)
-    .where(and(eq(locks.projectId, projectId), eq(locks.status, "active")))
-    .orderBy(asc(locks.path));
+    .where(and(eq(locks.id, lockId), eq(locks.projectId, projectId)))
+    .limit(1);
+  if (!lock) {
+    throw new LockNotFoundError();
+  }
+  return lock;
+}
+
+async function insertEvent(
+  db: Pick<Database, "insert">,
+  lock: LockRow,
+  actorUserId: string,
+  type: "acquired" | "released" | "recovered",
+) {
+  await db.insert(lockEvents).values({
+    id: randomUUID(),
+    lockId: lock.id,
+    projectId: lock.projectId,
+    actorUserId,
+    type,
+  });
 }

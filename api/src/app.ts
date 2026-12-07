@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type { createDatabase } from "./db/client.js";
 import rateLimit from "@fastify/rate-limit";
 import {
@@ -28,7 +28,9 @@ import {
   LockOwnerError,
   recoverLock,
   releaseLock,
+  toLockEventResponse,
 } from "./repositories/locks.js";
+import { InvalidAssetPathError, normalizeAssetPath } from "./asset-paths.js";
 import {
   addProjectMember,
   createProject,
@@ -186,29 +188,28 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database, options: App
     return listProjects(db, user.id);
   });
 
-  app.post<{ Body: { name?: unknown; repository_url?: unknown } }>(
+  app.post<{ Body: { name?: unknown; repository_url?: unknown } | undefined }>(
     "/api/v1/projects",
     async (request, reply) => {
       const user = await authenticated(db, request.headers.authorization);
       if (!user) {
         return reply.code(401).send({ error: "invalid bearer token" });
       }
-      if (typeof request.body.name !== "string" || request.body.name.trim() === "") {
-        return reply.code(400).send({ error: "name is required" });
+      const name = request.body?.name;
+      const repositoryUrl = request.body?.repository_url;
+      if (typeof name !== "string" || name.trim() === "" || name.length > 200) {
+        return reply.code(400).send({ error: "name must contain 1 to 200 characters" });
       }
-      if (
-        typeof request.body.repository_url !== "string" ||
-        request.body.repository_url.trim() === ""
-      ) {
-        return reply.code(400).send({ error: "repository_url is required" });
+      if (typeof repositoryUrl !== "string" || repositoryUrl.trim() === "" || repositoryUrl.length > 2048) {
+        return reply.code(400).send({ error: "repository_url must contain 1 to 2048 characters" });
       }
 
-      const project = await createProject(db, request.body.name, request.body.repository_url, user.id);
+      const project = await createProject(db, name, repositoryUrl, user.id);
       return reply.code(201).send(project);
     },
   );
 
-  app.post<{ Params: { projectId: string }; Body: { path?: unknown } }>(
+  app.post<{ Params: { projectId: string }; Body: { path?: unknown } | undefined }>(
     "/api/v1/projects/:projectId/locks",
     async (request, reply) => {
       const user = await authenticated(db, request.headers.authorization);
@@ -218,35 +219,28 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database, options: App
       if (!(await getProjectMembership(db, request.params.projectId, user.id))) {
         return reply.code(403).send({ error: "project membership required" });
       }
-      if (typeof request.body.path !== "string" || request.body.path.trim() === "") {
-        return reply.code(400).send({ error: "path is required" });
-      }
-
       try {
-        const lock = await acquireLock(db, request.params.projectId, request.body.path, user.id);
-        return reply.code(201).send(lock);
+        const assetPath = normalizeAssetPath(request.body?.path);
+        return reply.code(201).send(await acquireLock(db, request.params.projectId, assetPath, user.id));
       } catch (error) {
         if (error instanceof LockConflictError) {
-          return reply.code(409).send({ error: error.message });
+          return reply.code(409).send({ error: error.message, lock: error.lock ?? null });
         }
-        throw error;
+        return sendLockError(reply, error);
       }
     },
   );
 
-  app.get<{ Params: { projectId: string } }>(
-    "/api/v1/projects/:projectId/locks",
-    async (request, reply) => {
-      const user = await authenticated(db, request.headers.authorization);
-      if (!user) {
-        return reply.code(401).send({ error: "invalid bearer token" });
-      }
-      if (!(await getProjectMembership(db, request.params.projectId, user.id))) {
-        return reply.code(403).send({ error: "project membership required" });
-      }
-      return listActiveLocks(db, request.params.projectId);
-    },
-  );
+  app.get<{ Params: { projectId: string } }>("/api/v1/projects/:projectId/locks", async (request, reply) => {
+    const user = await authenticated(db, request.headers.authorization);
+    if (!user) {
+      return reply.code(401).send({ error: "invalid bearer token" });
+    }
+    if (!(await getProjectMembership(db, request.params.projectId, user.id))) {
+      return reply.code(403).send({ error: "project membership required" });
+    }
+    return listActiveLocks(db, request.params.projectId);
+  });
 
   app.delete<{ Params: { projectId: string; lockId: string } }>(
     "/api/v1/projects/:projectId/locks/:lockId",
@@ -258,21 +252,11 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database, options: App
       if (!(await getProjectMembership(db, request.params.projectId, user.id))) {
         return reply.code(403).send({ error: "project membership required" });
       }
-
       try {
-        const lock = await releaseLock(db, request.params.lockId, user.id);
-        if (lock.projectId !== request.params.projectId) {
-          return reply.code(404).send({ error: "lock not found" });
-        }
+        await releaseLock(db, request.params.projectId, request.params.lockId, user.id);
         return reply.code(204).send();
       } catch (error) {
-        if (error instanceof LockNotFoundError) {
-          return reply.code(404).send({ error: error.message });
-        }
-        if (error instanceof LockOwnerError) {
-          return reply.code(403).send({ error: error.message });
-        }
-        throw error;
+        return sendLockError(reply, error);
       }
     },
   );
@@ -288,22 +272,9 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database, options: App
         return reply.code(403).send({ error: "project membership required" });
       }
       try {
-        const lock = await heartbeatLock(db, request.params.lockId, user.id);
-        if (lock.projectId !== request.params.projectId) {
-          return reply.code(404).send({ error: "lock not found" });
-        }
-        return reply.send(lock);
+        return await heartbeatLock(db, request.params.projectId, request.params.lockId, user.id);
       } catch (error) {
-        if (error instanceof LockNotFoundError) {
-          return reply.code(404).send({ error: error.message });
-        }
-        if (error instanceof LockOwnerError) {
-          return reply.code(403).send({ error: error.message });
-        }
-        if (error instanceof LockInactiveError) {
-          return reply.code(409).send({ error: error.message });
-        }
-        throw error;
+        return sendLockError(reply, error);
       }
     },
   );
@@ -316,22 +287,13 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database, options: App
         return reply.code(401).send({ error: "invalid bearer token" });
       }
       if (!(await isProjectManager(db, request.params.projectId, user.id))) {
-        return reply.code(403).send({ error: "project manager permission required" });
+        return reply.code(403).send({ error: "project owner or admin permission required" });
       }
       try {
-        const lock = await recoverLock(db, request.params.lockId, user.id);
-        if (lock.projectId !== request.params.projectId) {
-          return reply.code(404).send({ error: "lock not found" });
-        }
+        await recoverLock(db, request.params.projectId, request.params.lockId, user.id);
         return reply.code(204).send();
       } catch (error) {
-        if (error instanceof LockNotFoundError) {
-          return reply.code(404).send({ error: error.message });
-        }
-        if (error instanceof LockInactiveError) {
-          return reply.code(409).send({ error: error.message });
-        }
-        throw error;
+        return sendLockError(reply, error);
       }
     },
   );
@@ -346,7 +308,11 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database, options: App
       if (!(await getProjectMembership(db, request.params.projectId, user.id))) {
         return reply.code(403).send({ error: "project membership required" });
       }
-      return listLockEvents(db, request.params.lockId);
+      try {
+        return await listLockEvents(db, request.params.projectId, request.params.lockId);
+      } catch (error) {
+        return sendLockError(reply, error);
+      }
     },
   );
 
@@ -386,7 +352,7 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database, options: App
             }
             sent.add(event.id);
             cursor = event.createdAt;
-            reply.raw.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+            reply.raw.write(`id: ${event.id}\ndata: ${JSON.stringify(toLockEventResponse(event))}\n\n`);
           }
           reply.raw.write(": keepalive\n\n");
         } catch {
@@ -421,7 +387,7 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database, options: App
 
   app.post<{
     Params: { projectId: string };
-    Body: { user_id?: unknown; role?: unknown };
+    Body: { user_id?: unknown; role?: unknown } | undefined;
   }>("/api/v1/projects/:projectId/members", async (request, reply) => {
     const user = await authenticated(db, request.headers.authorization);
     if (!user) {
@@ -430,12 +396,19 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database, options: App
     if (!(await isProjectManager(db, request.params.projectId, user.id))) {
       return reply.code(403).send({ error: "project manager permission required" });
     }
-    if (typeof request.body.user_id !== "string" || request.body.user_id.trim() === "") {
+    const userId = request.body?.user_id;
+    const role = request.body?.role ?? "member";
+    if (typeof userId !== "string" || userId.trim() === "") {
       return reply.code(400).send({ error: "user_id is required" });
     }
-    const role = request.body.role === "admin" ? "admin" : "member";
+    if (role !== "admin" && role !== "member") {
+      return reply.code(400).send({ error: "role must be admin or member" });
+    }
+    if (!(await userExists(db, userId))) {
+      return reply.code(404).send({ error: "user not found" });
+    }
     try {
-      const [member] = await addProjectMember(db, request.params.projectId, request.body.user_id, role);
+      const member = await addProjectMember(db, request.params.projectId, userId, role);
       return reply.code(201).send(member);
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -444,6 +417,22 @@ function registerDatabaseRoutes(app: FastifyInstance, db: Database, options: App
       throw error;
     }
   });
+}
+
+function sendLockError(reply: FastifyReply, error: unknown) {
+  if (error instanceof InvalidAssetPathError) {
+    return reply.code(400).send({ error: error.message });
+  }
+  if (error instanceof LockNotFoundError) {
+    return reply.code(404).send({ error: error.message });
+  }
+  if (error instanceof LockOwnerError) {
+    return reply.code(403).send({ error: error.message });
+  }
+  if (error instanceof LockInactiveError) {
+    return reply.code(409).send({ error: error.message });
+  }
+  throw error;
 }
 
 function isUniqueViolation(error: unknown) {
