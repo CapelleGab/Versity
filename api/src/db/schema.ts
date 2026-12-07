@@ -90,18 +90,19 @@ export const locks = pgTable(
       .notNull()
       .references(() => projects.id, { onDelete: "cascade" }),
     path: text("path").notNull(),
+    pathKey: text("path_key").notNull(),
     ownerUserId: varchar("owner_user_id", { length: 64 })
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     status: lockStatus("status").notNull().default("active"),
     acquiredAt: timestamp("acquired_at", { withTimezone: true }).defaultNow().notNull(),
-    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    lastHeartbeatAt: timestamp("last_heartbeat_at", { withTimezone: true }).defaultNow().notNull(),
     releasedAt: timestamp("released_at", { withTimezone: true }),
   },
   (table) => [
     index("locks_project_idx").on(table.projectId),
     uniqueIndex("locks_active_path_idx")
-      .on(table.projectId, table.path)
+      .on(table.projectId, table.pathKey)
       .where(sql`${table.status} = 'active'`),
   ],
 );
@@ -122,5 +123,8 @@ export const lockEvents = pgTable(
     type: lockEventType("type").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index("lock_events_lock_idx").on(table.lockId, table.createdAt)],
+  (table) => [
+    index("lock_events_lock_idx").on(table.lockId, table.createdAt),
+    index("lock_events_project_idx").on(table.projectId, table.createdAt),
+  ],
 );
