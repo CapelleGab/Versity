@@ -4,8 +4,12 @@ Dernière mise à jour : 2026-12-07. À charger au début de la prochaine sessio
 
 ## Mission en cours
 
-Auditer, sécuriser et finaliser l'API, la CLI, les locks, les hooks Git, Docker, la CI et les releases.
-**Ne pas commencer le plugin Unreal** tant que tout ce qui suit n'est pas terminé.
+L'auth et les locks du backend sont sécurisés. **Décision du 2026-12-07 : on passe au plugin Unreal.**
+Les étapes de finalisation restantes (section « Plus tard ») sont reportées et ne bloquent pas le plugin.
+
+Prochaine étape : démarrer le plugin Unreal (dossier `unreal/`), en commençant par vérifier la version d'Unreal
+installée et les interfaces officielles du Source Control Provider (`ISourceControlProvider`,
+`ISourceControlModule`), puis un premier module qui se connecte à l'API et affiche l'état des locks.
 
 ## Règles de travail
 
@@ -63,7 +67,7 @@ Auditer, sécuriser et finaliser l'API, la CLI, les locks, les hooks Git, Docker
 - Unitaires API : 18. Intégration API : 25 (`auth.test.ts`, `locks.test.ts`, `projects.test.ts`, helpers dans `helpers.ts`).
 - Unitaires Go : client (register, erreurs, me) et `CheckFiles`.
 
-## Reste à faire, dans l'ordre
+## Plus tard (reporté, non bloquant pour le plugin)
 
 1. **SSE** (`api/src/app.ts`, route `/api/v1/projects/:projectId/events`) : reprise via `Last-Event-ID`,
    pas d'événements manqués ni dupliqués (curseur `created_at` + `id`), ensemble `sent` borné (fuite mémoire actuelle),
