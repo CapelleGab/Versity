@@ -47,11 +47,13 @@ type Project struct {
 }
 
 type Lock struct {
-	ID          string `json:"id"`
-	ProjectID   string `json:"project_id"`
-	Path        string `json:"path"`
-	OwnerUserID string `json:"owner_user_id"`
-	Status      string `json:"status"`
+	ID               string `json:"id"`
+	ProjectID        string `json:"project_id"`
+	Path             string `json:"path"`
+	OwnerUserID      string `json:"owner_user_id"`
+	OwnerDisplayName string `json:"owner_display_name"`
+	Status           string `json:"status"`
+	Stale            bool   `json:"stale"`
 }
 
 type Client struct {

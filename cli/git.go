@@ -12,8 +12,15 @@ import (
 var ErrLockedByOtherUser = errors.New("one or more files are locked by another user")
 
 func (client *Client) CheckFiles(ctx context.Context, projectID string, files []string) error {
-	if client.UserID == "" {
+	if client.Token == "" {
 		return ErrConfigNotFound
+	}
+	if client.UserID == "" {
+		user, err := client.Me(ctx)
+		if err != nil {
+			return err
+		}
+		client.UserID = user.ID
 	}
 	locks, err := client.ListLocks(ctx, projectID)
 	if err != nil {
@@ -77,6 +84,15 @@ set -- $files
 `, changedFilesCommand, binaryPath)
 }
 
+// normalizePath mirrors the server-side lock key: forward slashes, no leading
+// "./", case-insensitive comparison.
 func normalizePath(path string) string {
-	return strings.TrimPrefix(strings.ReplaceAll(path, "\\", "/"), "./")
+	normalized := strings.ReplaceAll(strings.TrimSpace(path), "\\", "/")
+	for strings.Contains(normalized, "//") {
+		normalized = strings.ReplaceAll(normalized, "//", "/")
+	}
+	for strings.HasPrefix(normalized, "./") {
+		normalized = strings.TrimPrefix(normalized, "./")
+	}
+	return strings.ToLower(normalized)
 }

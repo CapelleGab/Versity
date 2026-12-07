@@ -475,7 +475,9 @@ func configuredClient(serverOverride, tokenOverride string, requireToken bool) (
 	}
 	client := cli.NewClient(server)
 	client.Token = token
-	client.UserID = config.User.ID
+	if token == config.Token {
+		client.UserID = config.User.ID
+	}
 	return client, nil
 }
 
