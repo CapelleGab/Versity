@@ -25,10 +25,15 @@ be applied as part of the next API increment.
 
 ```bash
 go build -o versity .
-./versity login --server http://localhost:8080 --name Alice
+# First admin, once per server (VERSITY_BOOTSTRAP_SECRET must be set on the API)
+VERSITY_BOOTSTRAP_SECRET=... ./versity bootstrap --server http://localhost:8080 --name Alice
+./versity invite                     # admin: create a one-time invitation code
+./versity login --server http://localhost:8080 --invitation CODE --name Bob
+./versity token create               # access token for another machine
+./versity login --token-stdin        # on that machine, paste the token
 ./versity project list
 ./versity locks --project PROJECT_ID
-./versity logout
+./versity logout                     # add --all to revoke every session
 ```
 
 The CLI stores its configuration in the platform-specific user configuration
