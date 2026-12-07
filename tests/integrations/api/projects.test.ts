@@ -1,37 +1,22 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../../../api/src/app.js";
-import { createDatabase } from "../../../api/src/db/client.js";
-import { projects, sessions, users } from "../../../api/src/db/schema.js";
+import { bootstrapAdmin, createTestContext, registerInvitedUser, resetDatabase } from "./helpers.js";
 
-const databaseUrl = process.env.DATABASE_URL ?? "postgresql://versity:versity@localhost:5432/versity";
-const database = createDatabase(databaseUrl);
-const app = buildApp({ db: database.db });
+const { database, app } = createTestContext();
 
 beforeAll(async () => {
-  await database.db.delete(projects);
-  await database.db.delete(sessions);
-  await database.db.delete(users);
+  await resetDatabase(database);
   await app.ready();
 });
 
 afterAll(async () => {
   await app.close();
-  await database.db.delete(projects);
-  await database.db.delete(sessions);
-  await database.db.delete(users);
+  await resetDatabase(database);
   await database.pool.end();
 });
 
 describe("projects API", () => {
   it("creates and lists projects for an authenticated user", async () => {
-    const login = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/login",
-      payload: { display_name: `Integration User ${Date.now()}` },
-    });
-    expect(login.statusCode).toBe(201);
-
-    const token = login.json().token as string;
+    const { token } = await bootstrapAdmin(app, "Integration User");
     const me = await app.inject({
       method: "GET",
       url: "/api/v1/auth/me",
@@ -57,14 +42,9 @@ describe("projects API", () => {
     expect(list.statusCode).toBe(200);
     expect(list.json()).toHaveLength(1);
 
-    const secondLogin = await app.inject({
-      method: "POST",
-      url: "/api/v1/auth/login",
-      payload: { display_name: `Second User ${Date.now()}` },
-    });
-    const secondLoginPayload = secondLogin.json();
-    const secondToken = secondLoginPayload.token as string;
-    const secondUserId = secondLoginPayload.user.id as string;
+    const secondLogin = await registerInvitedUser(app, token, "Second User");
+    const secondToken = secondLogin.token;
+    const secondUserId = secondLogin.user.id;
     const projectId = create.json().id as string;
 
     const addMember = await app.inject({
